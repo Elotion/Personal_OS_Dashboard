@@ -1365,7 +1365,14 @@ export default function App() {
   // full calendar day has passed without that happening. Runs off the same `now`
   // tick as the clock, so both the increment and the midnight reset apply live.
   useEffect(() => {
-    const yesterdayStr = localDateStr(new Date(now.getTime() - 86400000));
+    // "Yesterday" is relative to the EFFECTIVE day (todayStr), not the real
+    // clock -- at 1am on the 19th before bed, todayStr is the 18th, so the
+    // streak's last day (the 17th) is correctly "yesterday." Using the real
+    // clock's yesterday (the 18th) made that look like a gap and reset a
+    // 4-day streak (2026-09-19). Calendar-safe: Date constructor rollover,
+    // not raw ms subtraction.
+    const [ty, tm, td] = todayStr.split('-').map(Number);
+    const yesterdayStr = localDateStr(new Date(ty, tm - 1, td - 1));
     setStreak((prev) => {
       let { count, lastDoneDate } = prev;
       if (lastDoneDate && lastDoneDate !== todayStr && lastDoneDate !== yesterdayStr) {

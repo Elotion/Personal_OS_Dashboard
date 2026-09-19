@@ -164,6 +164,17 @@ ALTER TABLE finance_networth_log ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Enable all for public" ON finance_networth_log FOR ALL USING (true) WITH CHECK (true);
 ```
 
+## Real bugs: Telegram falsely said all habits were done, streak reset past midnight, and wake-up asked questions instead of showing a card (2026-09-19)
+Elo, ~1am (before bed) on the night of 09-18: asked the bot "mark all the habits done for me tonight" and it answered "everything's already checked off for today (2026-09-18)." The dashboard showed otherwise -- the Deep Work / Wind-Down sub-tasks were only checked by Elo by hand at 01:00-01:01 (their `completed_at` proves it). Then his 4-day streak was gone. Next morning "just woke up" got a text question ("want me to log you waking up? any quality rating?") instead of the wake-up card.
+
+**Bug 1, bot lied about completion -- root cause: raw rows.** `get_habits` returned raw `/api/habits` rows, which include `completed_today`, a boolean that is never reset at day rollover (a habit finished on an earlier day still says true). The dashboard ignores that flag and compares `completed_date` to the effective day; the model trusted the flag. Fix (`lib/tools.js`): `get_habits` now computes `done_today` per habit and per sub-task against `/api/today` and returns only that (raw completion fields deliberately not passed through); tool description says it is the only completion signal. Also `/today` in `lib/telegram.js` counted habits against the literal calendar date -- now uses `/api/today`.
+
+**Bug 2, streak reset -- root cause: real-clock "yesterday".** The streak effect in `App.js` computed `yesterdayStr` from `now - 86400000` (real clock) while the day being compared was `todayStr` (effective). At 1am on the 19th, todayStr = 18th, so lastDoneDate (17th) was neither today nor the real-clock yesterday (18th) -> reset to 0. Same class as the 2026-09-04 day-boundary bug. Fix: yesterday derived from `todayStr` via Date-constructor rollover (DST-safe). Streak restored via `PUT /api/habit-streak` to count 5 / last_done 2026-09-18 (Elo's 4 days + the fully-completed 09-18); verified the dashboard shows "5 day streak" after a fresh load.
+
+**Bug 3, wake-up asked questions.** The model saw a pending bedtime and asked in text instead of calling `end_sleep`. Fixed in `lib/agent.js` system prompt + `end_sleep` tool description: going-to-bed/woke-up -> call the tool immediately; the app itself shows the Confirm card and the 1-5 quality picker, so the model never asks about quality or "want me to log it". Same pass: "all/everything" now means propose every still-open toggle straight away (the Confirm card is the confirmation).
+
+**Verified against real data:** `get_habits` output matched the dashboard exactly; "mark all the habits done" proposed exactly the 10 open items and skipped the done Morning Routine; "just woke up" (with a temporary real pending bedtime, cancelled right after, `sleep_pending` confirmed null) went straight to `end_sleep`. Could not reproduce the exact 1am state (would need to fake the clock), but the cause is confirmed from the code plus the `completed_at` timestamps. `CI=true npm run build` clean.
+
 ## HOME's CALENDAR now shows which Google calendar an event belongs to (2026-09-11)
 Elo, a preference edit: an event like "Get U-Haul" (real, on his EVENTS
 calendar) rendered with no indication of which calendar/category it
