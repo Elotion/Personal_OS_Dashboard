@@ -285,6 +285,9 @@ export default function App() {
   const [habits, setHabits] = useState([]);
   const [streak, setStreak] = useState(() => loadHabitStreak());
   const [streakBurst, setStreakBurst] = useState(false);
+  // The streak effect must not run until BOTH the effective day and the saved
+  // streak have loaded -- see the guard inside that effect.
+  const [streakSynced, setStreakSynced] = useState(false);
   const [habitBurst, setHabitBurst] = useState(null);
   const [selectedDayIdx, setSelectedDayIdx] = useState(todayIdx);
   const [calendarWeekOffset, setCalendarWeekOffset] = useState(0);
@@ -362,6 +365,7 @@ export default function App() {
         const fromServer = { count: row.count, lastDoneDate: row.last_done_date };
         setStreak(fromServer);
         saveHabitStreak(fromServer);
+        setStreakSynced(true);
       })
       .catch(() => { /* table not there yet -- keep the localStorage value */ });
 
@@ -1365,6 +1369,12 @@ export default function App() {
   // full calendar day has passed without that happening. Runs off the same `now`
   // tick as the clock, so both the increment and the midnight reset apply live.
   useEffect(() => {
+    // Wait for the real effective day + the saved streak. Before /api/today
+    // answers, todayStr falls back to the literal calendar date -- past
+    // midnight (before bed) that is a day AHEAD of Elo's real day, so the
+    // check below saw a "gap" and reset the streak on every page load
+    // (2026-09-20: 6-day streak wiped at 00:38 on a refresh, second time).
+    if (!effectiveHabitDate || !streakSynced) return;
     // "Yesterday" is relative to the EFFECTIVE day (todayStr), not the real
     // clock -- at 1am on the 19th before bed, todayStr is the 18th, so the
     // streak's last day (the 17th) is correctly "yesterday." Using the real
@@ -1395,7 +1405,7 @@ export default function App() {
     // changes at the exact moment we care about (the calendar date rolling over),
     // so including `now` too would just re-run this every second for no benefit.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAllHabitsDoneToday, todayStr]);
+  }, [isAllHabitsDoneToday, todayStr, effectiveHabitDate, streakSynced]);
 
   useEffect(() => {
     if (!streakBurst) return;

@@ -164,6 +164,10 @@ ALTER TABLE finance_networth_log ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Enable all for public" ON finance_networth_log FOR ALL USING (true) WITH CHECK (true);
 ```
 
+## Streak reset AGAIN past midnight -- the real cause was the page-load fallback date (2026-09-20)
+Elo, 00:38 on the 20th (habits done for the 19th, not yet in bed): streak was gone again, even after the 2026-09-19 fix below. That fix (yesterday derived from `todayStr`) was correct but incomplete. **Real root cause:** `todayStr = effectiveHabitDate || localDateStr(now)`. On every page load `effectiveHabitDate` is `null` until `/api/today` answers, so `todayStr` briefly fell back to the literal calendar date (the 20th) -- a day AHEAD of Elo's real day. The streak effect ran in that window, saw last_done (the 18th) as neither "the 20th" nor "the 19th", reset to 0 and PUT that to the server; then the real date arrived, habits all done, count became 1. Any refresh after midnight and before bed wiped the streak.
+**Fix (`App.js`):** the streak effect now returns early until both `effectiveHabitDate` and the server streak have loaded (`streakSynced`, set after the `/api/habit-streak` fetch resolves). If `/api/today` never answers the streak simply doesn't update -- the safe direction. Streak restored via `PUT /api/habit-streak` to 6 / last_done 2026-09-19. Verified in a fresh browser load at 00:4x on the 20th: "6 day streak", server still 6. `CI=true npm run build` clean.
+
 ## Real bugs: Telegram falsely said all habits were done, streak reset past midnight, and wake-up asked questions instead of showing a card (2026-09-19)
 Elo, ~1am (before bed) on the night of 09-18: asked the bot "mark all the habits done for me tonight" and it answered "everything's already checked off for today (2026-09-18)." The dashboard showed otherwise -- the Deep Work / Wind-Down sub-tasks were only checked by Elo by hand at 01:00-01:01 (their `completed_at` proves it). Then his 4-day streak was gone. Next morning "just woke up" got a text question ("want me to log you waking up? any quality rating?") instead of the wake-up card.
 
