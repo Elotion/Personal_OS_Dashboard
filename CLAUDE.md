@@ -164,6 +164,35 @@ ALTER TABLE finance_networth_log ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Enable all for public" ON finance_networth_log FOR ALL USING (true) WITH CHECK (true);
 ```
 
+## Same-day follow-up: the last-missing-night fix above still skipped the real gap -- a 0-hour row still counted as "logged" (2026-09-29)
+Elo, right after the fix below shipped: told the bot he went to bed ~1:20am and woke ~9am (last night, Sep 28
+night-of). The bot proposed logging it as **2026-09-26** -- still wrong, though for a different reason than the
+first bug. He'd confirmed it once before catching this, so real bad data landed this time (see below).
+
+**Root cause: `GET /api/sleep/last-missing-night` only checked whether a row EXISTED for a date, not whether it
+held real data.** Two of Elo's real rows -- `2026-09-28` and `2026-09-27` -- had `hours: 0` (bed_time and
+wake_time a couple seconds apart, almost certainly an accidental instant bed-then-wake tap, not a real night).
+The resolver counted both as "already logged" and walked straight past them to 2026-09-26, the next date with
+literally no row at all. Elo's own dashboard was showing exactly the evidence the whole time -- HOME's SLEEP
+card read "2026-09-28 · 0h," a still-really-missing night wearing a row.
+
+**Fix:** the same route now also selects `hours` and only treats a date as genuinely logged when `hours > 0` --
+a 0-hour row is functionally identical to no row at all for "which night still needs a real log." Re-verified
+directly: `GET /api/sleep/last-missing-night` now correctly returns `2026-09-28`.
+
+**Real bad data this produced, corrected directly (not left for Elo to notice later):** the first (buggy)
+proposal had already been confirmed, creating a real row at `logged_date: 2026-09-26` holding his actual
+bed/wake times (`01:20` -> `09:00`, 7.7h) -- data that was real, just mislabeled to the wrong night. Moved it to
+the correct night by re-running `POST /api/sleep/log-missed-night` with `logged_date: 2026-09-28` (same
+bed/wake times) -- this updated the existing 09-28 row in place (same one-row-per-date dedupe this route
+already had) from `0h` to the correct `7.7h`, matching the exact math the "night of" convention already uses
+(bed 01:20 < 6am attributes to the previous calendar day). Then deleted the now-wrong `2026-09-26` row
+(`DELETE /api/sleep/52`) -- restoring that night to its true state, still genuinely unlogged, rather than
+leaving a fabricated entry for a night nothing is actually known about. `2026-09-27`'s own separate `0h` row
+(a distinct stray tap, never described to the bot, no real data to recover) was left untouched -- not something
+this incident has any real values for. Verified the resolver now correctly points to `2026-09-27` next (the
+true next gap), and `GET /api/sleep`/`GET /api/habits` still 200 after the backend restart.
+
 ## Real bug: a missed sleep night was backdated to the wrong night entirely -- 4 days off (2026-09-29)
 Elo, via Telegram this morning: "I went to bed around 1:20 and woke up around 9:30" (no date named,
 describing last night). The bot proposed logging it as **2026-09-25** -- four days off from the real

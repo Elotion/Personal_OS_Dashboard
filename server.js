@@ -725,18 +725,32 @@ app.get('/api/sleep', async (req, res) => {
 // shared by log_missed_sleep's own preview resolver (lib/tools.js) and the
 // 8am missed-sleep nudge (lib/scheduler.js), so both agree on one answer
 // instead of computing it two different ways. Walks backward from real
-// yesterday for the first calendar date with no sleep_log row, capped at
-// 60 days back so a fresh account (or one that's fully caught up) can't
-// loop forever.
+// yesterday for the first calendar date with no MEANINGFUL sleep_log row,
+// capped at 60 days back so a fresh account (or one that's fully caught up)
+// can't loop forever.
+//
+// Real follow-up bug, same day: the very first version of this route only
+// checked whether a row EXISTED for a date, not whether it held real data --
+// a stray `hours: 0` row (bed_time and wake_time seconds apart, almost
+// certainly an accidental instant bed-then-wake tap, not a real night) still
+// counted as "logged," so the resolver skipped right past the actual night
+// Elo was describing (2026-09-28, still a real gap in every way that
+// mattered) and landed 2 days further back (2026-09-26) instead -- caught
+// live: Elo reported the proposed date not matching what he meant, and the
+// dashboard's own SLEEP card was visibly showing "2026-09-28 · 0h" the whole
+// time, which is exactly what a skipped, still-really-missing night looks
+// like. Fixed by also selecting `hours` and only counting a date as
+// genuinely logged when hours > 0 -- a 0-hour row is functionally identical
+// to no row at all for "which night still needs a real log."
 app.get('/api/sleep/last-missing-night', async (req, res) => {
-  const result = await supabase.from('sleep_log').select('logged_date').order('logged_date', { ascending: false }).limit(90);
+  const result = await supabase.from('sleep_log').select('logged_date, hours').order('logged_date', { ascending: false }).limit(90);
   if (result.error) {
     if (missingTable(result.error, 'sleep_log')) return res.status(404).json({ error: 'sleep_log table does not exist yet' });
     console.error(result.error);
     return res.status(400).json({ error: result.error.message });
   }
-  const logged = new Set(result.data.map((r) => r.logged_date));
-  if (logged.size === 0) return res.json({ date: null }); // never logged anything -- nothing to call "missing"
+  const logged = new Set(result.data.filter((r) => r.hours > 0).map((r) => r.logged_date));
+  if (result.data.length === 0) return res.json({ date: null }); // never logged anything -- nothing to call "missing"
 
   const now = new Date();
   for (let i = 1; i <= 60; i++) {
