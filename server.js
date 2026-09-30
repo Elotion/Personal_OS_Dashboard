@@ -714,50 +714,46 @@ app.get('/api/sleep', async (req, res) => {
   res.json(result.data);
 });
 
-// Real bug, 2026-09-29: Elo described a night with no date named ("went to
-// bed ~1:20, woke ~9:30"), and the Telegram agent proposed logging it as
-// 2026-09-25 -- four days off from the actual most recent missing night --
-// because logged_date was entirely up to the MODEL to guess from
-// conversation context (a stale nudge date sitting in history), the same
-// "let the caller decide the date" mistake this app has already hit and
-// fixed for habits/journal/nutrition. Fix: the backend now resolves "which
-// night" itself, same authoritative-server rule as everywhere else --
-// shared by log_missed_sleep's own preview resolver (lib/tools.js) and the
-// 8am missed-sleep nudge (lib/scheduler.js), so both agree on one answer
-// instead of computing it two different ways. Walks backward from real
-// yesterday for the first calendar date with no MEANINGFUL sleep_log row,
-// capped at 60 days back so a fresh account (or one that's fully caught up)
-// can't loop forever.
+// Real bug, 2026-09-29 (two rounds -- both fixed here): Elo described a
+// night with no date named ("went to bed ~1:20, woke ~9:30"), and the
+// Telegram agent's proposed date was wrong -- first because logged_date was
+// entirely up to the MODEL to guess from conversation context (a stale
+// nudge date sitting in history), then, after that was fixed to resolve
+// server-side, because the FIRST server-side version searched backward
+// through history for "the nearest calendar date with no row at all" --
+// which is the wrong question. A plain "I woke up today from X to Y" with
+// no date always means the most recent past night, full stop -- it does NOT
+// mean "whichever older night happens to still have a gap somewhere in
+// history." Once the two most recent nights got real data, that search
+// logic walked straight past both and landed on an unrelated night from
+// days earlier, which is exactly what Elo hit: re-describing the same
+// night he'd JUST logged jumped the proposal back to 2026-09-26 instead of
+// updating 2026-09-28.
 //
-// Real follow-up bug, same day: the very first version of this route only
-// checked whether a row EXISTED for a date, not whether it held real data --
-// a stray `hours: 0` row (bed_time and wake_time seconds apart, almost
-// certainly an accidental instant bed-then-wake tap, not a real night) still
-// counted as "logged," so the resolver skipped right past the actual night
-// Elo was describing (2026-09-28, still a real gap in every way that
-// mattered) and landed 2 days further back (2026-09-26) instead -- caught
-// live: Elo reported the proposed date not matching what he meant, and the
-// dashboard's own SLEEP card was visibly showing "2026-09-28 · 0h" the whole
-// time, which is exactly what a skipped, still-really-missing night looks
-// like. Fixed by also selecting `hours` and only counting a date as
-// genuinely logged when hours > 0 -- a 0-hour row is functionally identical
-// to no row at all for "which night still needs a real log."
+// Fixed by dropping the backward search entirely: this route now only ever
+// answers about real YESTERDAY -- the one, deterministic, always-correct
+// meaning of "last night" -- returning its date if it's not already logged
+// with real data (hours > 0; a stray 0-hour row from an accidental instant
+// bed-then-wake tap doesn't count as logged), or null if it is. Genuinely
+// older gaps (a night from several days back that was simply never
+// mentioned) are deliberately left alone here -- Elo's own stated
+// preference is not being re-nagged about them ("I don't want to answer,
+// that's my choice"); the 8am nudge (lib/scheduler.js) is what surfaces one
+// specific gap by naming its date directly in the message text, and Elo
+// naming a date himself is handled entirely separately (the caller passes
+// logged_date explicitly, bypassing this route).
 app.get('/api/sleep/last-missing-night', async (req, res) => {
-  const result = await supabase.from('sleep_log').select('logged_date, hours').order('logged_date', { ascending: false }).limit(90);
+  const now = new Date();
+  const yesterday = localDateStr(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+  const result = await supabase.from('sleep_log').select('hours').eq('logged_date', yesterday).order('id', { ascending: false }).limit(1);
   if (result.error) {
     if (missingTable(result.error, 'sleep_log')) return res.status(404).json({ error: 'sleep_log table does not exist yet' });
     console.error(result.error);
     return res.status(400).json({ error: result.error.message });
   }
-  const logged = new Set(result.data.filter((r) => r.hours > 0).map((r) => r.logged_date));
-  if (result.data.length === 0) return res.json({ date: null }); // never logged anything -- nothing to call "missing"
-
-  const now = new Date();
-  for (let i = 1; i <= 60; i++) {
-    const d = localDateStr(new Date(now.getFullYear(), now.getMonth(), now.getDate() - i));
-    if (!logged.has(d)) return res.json({ date: d });
-  }
-  res.json({ date: null }); // fully caught up for the last 60 days
+  const row = result.data[0];
+  const alreadyLogged = row && row.hours > 0;
+  res.json({ date: alreadyLogged ? null : yesterday });
 });
 
 app.get('/api/sleep/pending', async (req, res) => {

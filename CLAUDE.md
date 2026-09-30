@@ -164,6 +164,40 @@ ALTER TABLE finance_networth_log ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Enable all for public" ON finance_networth_log FOR ALL USING (true) WITH CHECK (true);
 ```
 
+## Second same-day follow-up: the "search history for any gap" model was itself the wrong design, not just buggy (2026-09-29)
+Right after the fix below shipped, Elo tried logging his most recent night again ("I woke up today from
+1:20 am to 9 am") and got the SAME wrong proposal a third time -- `2026-09-26`, even though that exact
+night (bed 1:20/wake 9) was already correctly logged as `2026-09-28`. His words: "It jumped back 26
+again... I don't know why it's not working."
+
+**Root cause: the previous fix answered the wrong question.** `GET /api/sleep/last-missing-night`
+searched backward through history for "the nearest calendar date with no real row" -- but a plain "I
+woke up today from X to Y" with no date named never means that. It always means the single most recent
+past night. Once 09-28 and 09-27 both had real hours logged (from the two corrections just made),
+that search logic correctly found `09-26` still had nothing -- and proposed it, which is a defensible
+answer to "which night is missing" in the abstract, but the WRONG answer to "which night is Elo
+describing right now." Re-describing an already-logged night kept getting redirected to an unrelated
+older gap instead of just updating the night he meant.
+
+**Fix: dropped the backward search entirely.** The route now only ever answers about real
+**yesterday** -- the one deterministic meaning of "last night" -- returning its date if it isn't
+already logged with real data (`hours > 0`, same 0-hour-row fix as above), or `null` if it already is
+(in which case `log_missed_sleep`'s own fallback, unchanged, still targets yesterday -- so repeating
+the same description just harmlessly re-saves the same values on the same correct night, instead of
+drifting to a different one). A genuinely older, unmentioned gap (several days back) is deliberately
+left alone by this route now, same as it always should have been -- Elo's own stated preference is not
+being re-nagged about a night he hasn't brought up ("I don't want to answer, that's my choice"); the
+8am nudge (`missedSleepCheck`, unchanged by this pass) is what surfaces one specific older gap by
+naming its date directly in the message text, and an explicit date Elo names himself was never routed
+through this resolver at all.
+
+**Verified against the exact real scenario, not just re-read:** with `2026-09-28` already logged
+(7.7h) as real yesterday, `GET /api/sleep/last-missing-night` now correctly returns `{date: null}`;
+ran `runAgentTurn("I woke up today from 1:20 am to 9 am.", [])` through the real live agent and its
+real preview resolver, and the confirm-card summary now reads "Log missed night (2026-09-28)" -- the
+correct night, matching exactly what he described, not 09-26. No regressions: `GET /api/sleep`,
+`GET /api/habits` still 200, and the real 09-27/09-28 data from the prior correction is untouched.
+
 ## Same-day follow-up: the last-missing-night fix above still skipped the real gap -- a 0-hour row still counted as "logged" (2026-09-29)
 Elo, right after the fix below shipped: told the bot he went to bed ~1:20am and woke ~9am (last night, Sep 28
 night-of). The bot proposed logging it as **2026-09-26** -- still wrong, though for a different reason than the
