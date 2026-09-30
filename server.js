@@ -714,6 +714,38 @@ app.get('/api/sleep', async (req, res) => {
   res.json(result.data);
 });
 
+// Real bug, 2026-09-29: Elo described a night with no date named ("went to
+// bed ~1:20, woke ~9:30"), and the Telegram agent proposed logging it as
+// 2026-09-25 -- four days off from the actual most recent missing night --
+// because logged_date was entirely up to the MODEL to guess from
+// conversation context (a stale nudge date sitting in history), the same
+// "let the caller decide the date" mistake this app has already hit and
+// fixed for habits/journal/nutrition. Fix: the backend now resolves "which
+// night" itself, same authoritative-server rule as everywhere else --
+// shared by log_missed_sleep's own preview resolver (lib/tools.js) and the
+// 8am missed-sleep nudge (lib/scheduler.js), so both agree on one answer
+// instead of computing it two different ways. Walks backward from real
+// yesterday for the first calendar date with no sleep_log row, capped at
+// 60 days back so a fresh account (or one that's fully caught up) can't
+// loop forever.
+app.get('/api/sleep/last-missing-night', async (req, res) => {
+  const result = await supabase.from('sleep_log').select('logged_date').order('logged_date', { ascending: false }).limit(90);
+  if (result.error) {
+    if (missingTable(result.error, 'sleep_log')) return res.status(404).json({ error: 'sleep_log table does not exist yet' });
+    console.error(result.error);
+    return res.status(400).json({ error: result.error.message });
+  }
+  const logged = new Set(result.data.map((r) => r.logged_date));
+  if (logged.size === 0) return res.json({ date: null }); // never logged anything -- nothing to call "missing"
+
+  const now = new Date();
+  for (let i = 1; i <= 60; i++) {
+    const d = localDateStr(new Date(now.getFullYear(), now.getMonth(), now.getDate() - i));
+    if (!logged.has(d)) return res.json({ date: d });
+  }
+  res.json({ date: null }); // fully caught up for the last 60 days
+});
+
 app.get('/api/sleep/pending', async (req, res) => {
   const result = await supabase.from('sleep_pending').select('bed_time').eq('id', 1).maybeSingle();
   if (result.error) {

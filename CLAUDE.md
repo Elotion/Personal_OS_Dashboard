@@ -164,6 +164,60 @@ ALTER TABLE finance_networth_log ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Enable all for public" ON finance_networth_log FOR ALL USING (true) WITH CHECK (true);
 ```
 
+## Real bug: a missed sleep night was backdated to the wrong night entirely -- 4 days off (2026-09-29)
+Elo, via Telegram this morning: "I went to bed around 1:20 and woke up around 9:30" (no date named,
+describing last night). The bot proposed logging it as **2026-09-25** -- four days off from the real
+most recent missing night. His own fix, stated directly: this should never be left to guessing --
+if a night (or several) never got logged, the backend should always know which exact night a rough
+description like this belongs to, whether or not he names a date, and whether or not he answers a
+prompt about it at all ("I don't want to answer, that's my choice, but it should know which day I'm
+talking about").
+
+**Root cause: `log_missed_sleep`'s `logged_date` was entirely up to the MODEL to fill in**, with
+nothing checking its work -- the tool schema just said "YYYY-MM-DD, the night this is for," so Claude
+had to infer the date from conversation context. With no explicit date in Elo's message, and several
+nights genuinely un-logged in a row, the model latched onto a stale date from earlier in the
+conversation history (a prior missed-sleep nudge or reference) instead of correctly computing "the
+most recent night that's actually missing a log." Exactly the same failure class already fixed
+several times in this app for habits/journal/nutrition's day boundary -- letting a CALLER (here, the
+LLM itself) decide "which day," instead of the backend being the one authoritative answer.
+
+**Fix: the backend now resolves "which night" on its own, the model never guesses.** New
+`GET /api/sleep/last-missing-night` (`server.js`) walks backward from real yesterday and returns the
+first calendar date with no `sleep_log` row (capped at 60 days back). This one route is now the
+single shared answer to "which night," used in two places that used to compute it two different,
+occasionally-disagreeing ways:
+- **`log_missed_sleep`'s tool schema** (`lib/tools.js`) -- `logged_date` is no longer required; its
+  description now tells the model to OMIT it entirely unless Elo explicitly names a specific date
+  ("the 24th," "last Tuesday"), and the agent's system prompt (`lib/agent.js`) says the same thing
+  explicitly, naming this exact bug as the reason not to guess. A new `PREVIEW_RESOLVERS` entry (same
+  pattern `log_food` already uses for its macro estimate) fills in the resolved date BEFORE the
+  Confirm card is built, so what Elo sees and what gets saved are always the same value, never a
+  blank or guessed one. The executor itself falls back to the same resolver too, as a second-layer
+  safety net matching this project's "backend is authoritative regardless of caller" convention.
+- **The 8am missed-sleep nudge** (`missedSleepCheck`, `lib/scheduler.js`) -- previously computed a
+  hardcoded "real yesterday," which meant it could silently skip over an OLDER gap if yesterday
+  itself happened to already have a (possibly bad/accidental) row. Now asks about whatever
+  `last-missing-night` actually says is missing, same answer `log_missed_sleep` would resolve to if
+  Elo replied to it without naming a date -- the nudge and a spontaneous "I forgot to log a night"
+  message are now guaranteed to agree.
+
+**Verified against real data and the real agent, not synthetic:** `GET /api/sleep/last-missing-night`
+against the real `sleep_log` table correctly returned `2026-09-26` (the real most recent gap -- rows
+already existed for 09-27/09-28, none for 09-25/09-26, and it correctly picked the closer one, not
+the one the buggy run had used); called `runAgentTurn("I went to bed around 1:20 and woke up around
+9:30. roughly.", [])` for real against the live Sonnet 5 agent -- it correctly proposed
+`log_missed_sleep({bed_time:"01:20", wake_time:"09:30"})` with **no** `logged_date` at all, letting
+the backend resolve it; ran that through the real `PREVIEW_RESOLVERS` step and got
+`logged_date: "2026-09-26"` and a confirm-card summary reading "Log missed night (2026-09-26): bed
+~01:20, woke ~09:30" -- the correct night, not 09-25. Separately confirmed an EXPLICIT date still
+works: "for the night of september 24th, bed 11pm wake 7am" correctly resolved to
+`logged_date: "2026-09-24"` from the model itself, untouched by the new fallback. No regressions:
+`GET /api/sleep`, `/api/habits`, `/api/today` all still 200 after the backend restart. The bad
+2026-09-25 proposal itself was never confirmed by Elo (no matching row exists in `sleep_log`), so no
+data needed to be corrected -- this was purely a not-yet-confirmed bad proposal, caught before it
+was ever saved.
+
 ## Streak reset AGAIN past midnight -- the real cause was the page-load fallback date (2026-09-20)
 Elo, 00:38 on the 20th (habits done for the 19th, not yet in bed): streak was gone again, even after the 2026-09-19 fix below. That fix (yesterday derived from `todayStr`) was correct but incomplete. **Real root cause:** `todayStr = effectiveHabitDate || localDateStr(now)`. On every page load `effectiveHabitDate` is `null` until `/api/today` answers, so `todayStr` briefly fell back to the literal calendar date (the 20th) -- a day AHEAD of Elo's real day. The streak effect ran in that window, saw last_done (the 18th) as neither "the 20th" nor "the 19th", reset to 0 and PUT that to the server; then the real date arrived, habits all done, count became 1. Any refresh after midnight and before bed wiped the streak.
 **Fix (`App.js`):** the streak effect now returns early until both `effectiveHabitDate` and the server streak have loaded (`streakSynced`, set after the `/api/habit-streak` fetch resolves). If `/api/today` never answers the streak simply doesn't update -- the safe direction. Streak restored via `PUT /api/habit-streak` to 6 / last_done 2026-09-19. Verified in a fresh browser load at 00:4x on the 20th: "6 day streak", server still 6. `CI=true npm run build` clean.
