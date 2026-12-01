@@ -167,8 +167,17 @@ function handle(res, promise, tableName) {
 }
 
 // ---------------- ENTITIES ----------------
-app.get('/api/entities', (req, res) => {
-  handle(res, supabase.from('entities').select('*').order('id'));
+// Ordered by Elo's own drag order (entities.sort_order, 2026-12-01), then id
+// for anything not yet placed. Pre-migration (no sort_order column) the
+// ordered query errors and this falls back to plain id order.
+app.get('/api/entities', async (req, res) => {
+  let r = await supabase.from('entities').select('*').order('sort_order', { ascending: true, nullsFirst: false }).order('id');
+  if (r.error) r = await supabase.from('entities').select('*').order('id');
+  if (r.error) {
+    console.error(r.error);
+    return res.status(400).json({ error: r.error.message });
+  }
+  res.json(r.data);
 });
 
 // Entity management (2026-12-01, Elo: "HEMS is paused right now... I want to
@@ -219,6 +228,7 @@ app.put('/api/entities/:id', async (req, res) => {
   if (body.icon !== undefined) update.icon = String(body.icon).trim() || '📁';
   if (body.description !== undefined) update.description = String(body.description).trim() || null;
   if (body.is_paused !== undefined) update.is_paused = !!body.is_paused;
+  if (body.sort_order !== undefined) update.sort_order = Number.isInteger(Number(body.sort_order)) ? Number(body.sort_order) : null;
   if (Object.keys(update).length === 0) return res.status(400).json({ error: 'Nothing to update.' });
 
   let oldName = null;
@@ -229,6 +239,7 @@ app.put('/api/entities/:id', async (req, res) => {
 
   const result = await supabase.from('entities').update(update).eq('id', req.params.id).select();
   if (result.error) {
+    if (missingEntityColumn(result.error, 'sort_order')) return res.status(404).json({ error: 'entities.sort_order column does not exist yet' });
     if (missingEntityColumn(result.error, 'is_paused')) return res.status(404).json({ error: 'entities.is_paused column does not exist yet' });
     if (missingEntityColumn(result.error, 'notes')) return res.status(404).json({ error: 'entities.notes column does not exist yet' });
     if (isDuplicateEntityName(result.error)) return res.status(409).json({ error: 'You already have an area called ' + update.name + '.' });

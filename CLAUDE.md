@@ -164,6 +164,17 @@ ALTER TABLE finance_networth_log ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Enable all for public" ON finance_networth_log FOR ALL USING (true) WITH CHECK (true);
 ```
 
+## BRAIN: drag entity cards into any order (2026-12-01)
+Elo: "allow me to drag the entities into different places when I'm in the BRAIN tab." Same pattern as habit/sub-task/finance-account reordering: each active entity card is `draggable`; dropping card A on card B moves A to B's position (`reorderEntities` in `App.js` -- splice-and-reindex, then PUT `sort_order` for every entity, optimistic with a re-fetch revert if any save fails). Dragging card = dimmed, drop target = dashed outline; clicking a card still opens its panel. Paused entities aren't draggable and stay after the active ones.
+
+**Needs one migration** (only for the order to PERSIST -- without it the card moves, shows "Saving a new order needs a one-time database setup first", and snaps back, so the screen never lies):
+```sql
+ALTER TABLE entities ADD COLUMN sort_order INTEGER;
+```
+`GET /api/entities` orders by `sort_order` (NULLS LAST) then `id`, falling back to plain `id` order pre-migration; `PUT /api/entities/:id` accepts `sort_order` (404s cleanly pre-migration, same tolerance as `is_paused`). A newly created entity has no `sort_order` yet, so it lands after the ones Elo has already ordered.
+
+**Verified:** real backend pre-migration -- `PUT sort_order` -> clean 404, `GET` still returns entities in id order; in the real browser a scripted drag (UCLA onto the 3rd card) showed the hover outline, reordered optimistically, displayed the setup message, then reverted to the server order. Then simulated the migrated server's responses in the browser: dragging the last card (PERSONAL BUSINESS) onto the first moved it to the front and saved positions 0-6 for all 7 entities with no error; click-to-open-panel unaffected. **Not verified against the real column** (doesn't exist yet), and as with every drag feature here the gesture was driven by dispatched drag events, not a physical mouse drag -- a real drag by Elo after the migration is the confirming test. `CI=true npm run build` clean.
+
 ## Follow-up: finished tasks no longer block deleting an area (2026-12-01)
 Elo tried to delete HEMS and was refused even though he'd marked both of its tasks Done. Real data confirmed it: both tasks were archived (completed), 0 habits, 0 goals -- the refusal came from my first version of `DELETE /api/entities/:id`, which counted archived tasks as "attached" (its message even said "all finished"). Wrong rule for what he wants: a finished task isn't a reason to keep an area alive.
 

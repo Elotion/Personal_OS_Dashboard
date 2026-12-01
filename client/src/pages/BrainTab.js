@@ -4,7 +4,7 @@ import { GOLD, CARD, CARD_CLASS } from '../theme';
 
 const INPUT_STYLE = 'background:oklch(0.12 0.06 240);border:1px solid oklch(0.58 0.18 204);border-radius:6px;padding:8px 10px;color:oklch(0.92 0.015 228);font-size:12.5px;font-family:inherit;';
 
-export default function BrainTab({ brainEntities, activeTasks, openEntityDetail, createEntity, setEntityPaused }) {
+export default function BrainTab({ brainEntities, activeTasks, openEntityDetail, createEntity, setEntityPaused, reorderEntities }) {
   // New-entity form (2026-12-01) -- local to this tab, nothing else needs it
   const [addOpen, setAddOpen] = useState(false);
   const [newIcon, setNewIcon] = useState('');
@@ -13,6 +13,19 @@ export default function BrainTab({ brainEntities, activeTasks, openEntityDetail,
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
   const [resumeError, setResumeError] = useState('');
+  // drag-to-reorder (2026-12-01): which card is being dragged / hovered over
+  const [dragId, setDragId] = useState(null);
+  const [overId, setOverId] = useState(null);
+  const [reorderError, setReorderError] = useState('');
+  const endDrag = () => { setDragId(null); setOverId(null); };
+  const dropOn = async (targetId) => {
+    const dragged = dragId;
+    endDrag();
+    if (dragged == null || dragged === targetId) return;
+    setReorderError('');
+    const r = await reorderEntities(dragged, targetId);
+    if (!r.ok) setReorderError(r.error);
+  };
 
   const resetForm = () => { setAddOpen(false); setNewIcon(''); setNewName(''); setNewDesc(''); setFormError(''); };
   const submitNew = async () => {
@@ -102,13 +115,21 @@ export default function BrainTab({ brainEntities, activeTasks, openEntityDetail,
         </div>
       )}
 
+      {reorderError && <div style={css('font-size:12px;color:oklch(0.72 0.17 25);')}>{reorderError}</div>}
       <div style={css('display:grid;grid-template-columns:repeat(4, 1fr);gap:20px;')}>
         {decorated.map((en) => (
           <div
             key={en.id}
             className={'elo-entity-card ' + CARD_CLASS}
+            draggable
+            onDragStart={(e) => { setDragId(en.id); e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', String(en.id)); } catch { /* some browsers restrict this */ } }}
+            onDragOver={(e) => { if (dragId != null) { e.preventDefault(); if (overId !== en.id) setOverId(en.id); } }}
+            onDrop={(e) => { e.preventDefault(); dropOn(en.id); }}
+            onDragEnd={endDrag}
             onClick={() => openEntityDetail(en.id)}
-            style={css(CARD + 'padding:24px;cursor:pointer;transition:filter 0.15s ease, transform 0.15s ease;display:flex;flex-direction:column;')}
+            style={css(CARD + 'padding:24px;cursor:grab;transition:filter 0.15s ease, transform 0.15s ease, opacity 0.15s ease;display:flex;flex-direction:column;' +
+              (dragId === en.id ? 'opacity:0.35;' : '') +
+              (overId === en.id && dragId !== en.id ? 'outline:2px dashed oklch(0.8 0.19 200);outline-offset:3px;' : ''))}
           >
             <div style={css('display:flex;align-items:center;gap:12px;margin-bottom:12px;')}>
               <div style={css('font-size:26px;')}>{en.icon}</div>

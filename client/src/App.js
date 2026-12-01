@@ -40,7 +40,9 @@ async function entityRequest(method, path, body) {
     if (!res.ok) {
       const raw = (data && data.error) || 'Something went wrong -- try again.';
       // pre-migration: the is_paused column doesn't exist yet
-      const error = /is_paused/.test(raw) ? 'Pausing needs a one-time database setup first (one line in Supabase).' : raw;
+      const error = /is_paused/.test(raw) ? 'Pausing needs a one-time database setup first (one line in Supabase).'
+        : /sort_order/.test(raw) ? 'Saving a new order needs a one-time database setup first (one line in Supabase).'
+        : raw;
       return { ok: false, error };
     }
     return { ok: true, data };
@@ -1288,6 +1290,27 @@ export default function App() {
     await Promise.all([reloadEntities(), reloadTasks()]).catch((e) => console.error(e));
     return r;
   };
+  // Drag-to-reorder on BRAIN: same splice-and-reindex-then-PUT-every-item
+  // approach as reorderHabits. Only active entities are draggable; paused ones
+  // keep their place after them. Optimistic (the grid reorders instantly),
+  // re-fetches from the server if any save fails so the screen never lies.
+  const reorderEntities = async (draggedId, targetId) => {
+    if (draggedId === targetId) return { ok: true };
+    const active = brainEntities.filter((e) => !e.paused);
+    const paused = brainEntities.filter((e) => e.paused);
+    const from = active.findIndex((e) => e.id === draggedId);
+    const to = active.findIndex((e) => e.id === targetId);
+    if (from < 0 || to < 0) return { ok: true };
+    const next = [...active];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    const ordered = [...next, ...paused];
+    setBrainEntities(ordered);
+    const results = await Promise.all(ordered.map((e, i) => entityRequest('PUT', '/api/entities/' + e.id, { sort_order: i })));
+    const bad = results.find((r) => !r.ok);
+    if (bad) { reloadEntities().catch((e) => console.error(e)); return bad; }
+    return { ok: true };
+  };
   const deleteEntity = async (id) => {
     const r = await entityRequest('DELETE', '/api/entities/' + id);
     if (!r.ok) return r;
@@ -1691,7 +1714,7 @@ export default function App() {
         <BrainTab
           brainEntities={brainEntities} activeTasks={activeTasks}
           openEntityDetail={openEntityDetail}
-          createEntity={createEntity} setEntityPaused={setEntityPaused}
+          createEntity={createEntity} setEntityPaused={setEntityPaused} reorderEntities={reorderEntities}
         />
       )}
 
