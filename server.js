@@ -243,11 +243,14 @@ app.put('/api/entities/:id', async (req, res) => {
   res.json(result.data);
 });
 
-// Delete is deliberately refused while anything is still attached -- tasks
-// (even archived ones: they're the completion history the analytics read),
-// habits, or goals point at an entity by id, and silently re-homing them
-// would quietly re-categorize real history. PAUSE is the right tool for "I'm
-// not working on this right now"; DELETE is for a mistake / empty area.
+// Delete is refused only while something LIVE is still attached: open tasks,
+// habits, or goals. Finished (archived) tasks do NOT block it -- first version
+// of this route counted them too, and Elo hit exactly that on HEMS (2026-12-01:
+// both tasks already marked done, delete still refused). Instead they are
+// detached (entity_id -> NULL), not deleted: they're the completion history
+// the analytics read, so the "tasks finished per day" numbers stay intact; the
+// Archive view just shows them with no area. PAUSE remains the right tool for
+// "not working on this right now"; DELETE is for an area that's really over.
 app.delete('/api/entities/:id', async (req, res) => {
   const id = req.params.id;
   const count = (table, extra) => {
@@ -255,24 +258,32 @@ app.delete('/api/entities/:id', async (req, res) => {
     if (extra) q = extra(q);
     return q;
   };
-  const [tasks, openTasks, habits, goals] = await Promise.all([
-    count('tasks'), count('tasks', (q) => q.eq('is_archived', false)), count('habits'), count('goals'),
+  const [openTasks, finishedTasks, habits, goals] = await Promise.all([
+    count('tasks', (q) => q.eq('is_archived', false)), count('tasks', (q) => q.eq('is_archived', true)),
+    count('habits'), count('goals'),
   ]);
-  const failed = [tasks, openTasks, habits, goals].find((r) => r.error);
+  const failed = [openTasks, finishedTasks, habits, goals].find((r) => r.error);
   if (failed) {
     console.error(failed.error);
     return res.status(400).json({ error: failed.error.message });
   }
-  const counts = { tasks: tasks.count || 0, open_tasks: openTasks.count || 0, habits: habits.count || 0, goals: goals.count || 0 };
-  if (counts.tasks + counts.habits + counts.goals > 0) {
+  const counts = { open_tasks: openTasks.count || 0, finished_tasks: finishedTasks.count || 0, habits: habits.count || 0, goals: goals.count || 0 };
+  if (counts.open_tasks + counts.habits + counts.goals > 0) {
     const parts = [];
-    if (counts.tasks) parts.push(counts.tasks + ' task' + (counts.tasks === 1 ? '' : 's') + (counts.open_tasks ? ' (' + counts.open_tasks + ' still open)' : ' (all finished)'));
-    if (counts.habits) parts.push(counts.habits + ' habit' + (counts.habits === 1 ? '' : 's'));
+    if (counts.open_tasks) parts.push(counts.open_tasks + ' open task' + (counts.open_tasks === 1 ? '' : 's') + ' (finish or move ' + (counts.open_tasks === 1 ? 'it' : 'them') + ' first)');
+    if (counts.habits) parts.push(counts.habits + ' habit' + (counts.habits === 1 ? '' : 's') + ' filed under it (move to another area first)');
     if (counts.goals) parts.push(counts.goals + ' goal' + (counts.goals === 1 ? '' : 's'));
     return res.status(409).json({
-      error: 'It still has ' + parts.join(', ') + ' attached, so deleting it would orphan them. Pause it instead -- that hides it everywhere without losing anything.',
+      error: 'It still has ' + parts.join(', ') + '. Sort those out, or pause the area instead -- that hides it everywhere without losing anything.',
       ...counts,
     });
+  }
+  if (counts.finished_tasks > 0) {
+    const detach = await supabase.from('tasks').update({ entity_id: null }).eq('entity_id', id).eq('is_archived', true);
+    if (detach.error) {
+      console.error(detach.error);
+      return res.status(400).json({ error: detach.error.message });
+    }
   }
   const result = await supabase.from('entities').delete().eq('id', id).select();
   if (result.error) {

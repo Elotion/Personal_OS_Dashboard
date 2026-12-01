@@ -164,6 +164,13 @@ ALTER TABLE finance_networth_log ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Enable all for public" ON finance_networth_log FOR ALL USING (true) WITH CHECK (true);
 ```
 
+## Follow-up: finished tasks no longer block deleting an area (2026-12-01)
+Elo tried to delete HEMS and was refused even though he'd marked both of its tasks Done. Real data confirmed it: both tasks were archived (completed), 0 habits, 0 goals -- the refusal came from my first version of `DELETE /api/entities/:id`, which counted archived tasks as "attached" (its message even said "all finished"). Wrong rule for what he wants: a finished task isn't a reason to keep an area alive.
+
+**Fix (`server.js`):** delete is now refused only for LIVE attachments -- open tasks, habits filed under it, or goals -- with a plain message naming just those (finish/move them, or pause instead). Finished (archived) tasks are **detached, not deleted** (`entity_id -> NULL`): they're the completion history the analytics read, so "tasks finished per day" numbers stay intact. Frontend: such tasks have no area, so `transformTask`'s fallback label changed from `'PERSONAL'` (which would have mislabeled them in the Archive view) to `'NO AREA'`; `deleteEntity` re-fetches tasks so the labels update; the MANAGE hint text explains the rule.
+
+**Verified on a throwaway area:** with 1 open + 1 finished task, delete was refused and mentioned only the open one; after finishing it, delete succeeded (200); both tasks still existed with `entity_id: null`, completed_at intact, and still came back from `GET /api/tasks?archived=true`; temp tasks then deleted. `CI=true npm run build` clean. HEMS itself was left for Elo to delete from the UI once this deployed.
+
 ## BRAIN entities are now user-managed: create, edit, pause, delete (2026-12-01)
 Elo: "HEMS is paused right now -- I'm trying to get rid of it on my OS dashboard. I want to be able to remove it or put it on pause... edit the names... create new ones, for example Mr. Fado, or other entities in my life." Before this, the 7 life areas (UCLA, HEMS, WORK, FINANCE, HEALTH, LEARNING, PERSONAL) were seeded rows PLUS a hardcoded copy in `client/src/theme.js` (`ENTITY_META`/`ENTITY_OPTIONS`) that every dropdown and CRM group read -- so even a new DB row would never have appeared anywhere.
 

@@ -56,7 +56,8 @@ function transformTask(row, entityNameOverride) {
     timeframe: row.timeframe,
     key: row.is_key,
     archived: row.is_archived,
-    entity: entityNameOverride || row.entities?.name || 'PERSONAL',
+    // a finished task whose area was deleted has no entity -- label it honestly, not as PERSONAL
+    entity: entityNameOverride || row.entities?.name || 'NO AREA',
   };
 }
 function transformEntity(row) {
@@ -1291,6 +1292,7 @@ export default function App() {
     const r = await entityRequest('DELETE', '/api/entities/' + id);
     if (!r.ok) return r;
     await reloadEntities().catch((e) => console.error(e));
+    reloadTasks().catch((e) => console.error(e)); // finished tasks of the deleted area lose their area label
     closeEntityDetail();
     return r;
   };

@@ -191,7 +191,7 @@ export default function EntityPanel({
                 )}
               </div>
               <div style={css('font-size:11px;line-height:1.5;color:oklch(0.5 0.025 228);')}>
-                Pause hides it everywhere without losing anything. Delete only works once nothing is attached to it.
+                Pause hides it everywhere without losing anything. Delete works once it has no open tasks, habits, or goals — finished tasks are kept as history without an area.
               </div>
             </div>
           </div>
