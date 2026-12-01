@@ -1,6 +1,6 @@
 import React from 'react';
 import { css } from '../css';
-import { ENTITY_META, ENTITY_OPTIONS, TF_COLOR, TF_ORDER, GLOW_STRONG, GOLD, CARD, CARD_CLASS } from '../theme';
+import { TF_COLOR, TF_ORDER, GLOW_STRONG, GOLD, CARD, CARD_CLASS } from '../theme';
 
 function CategoryPicker({ task, setTaskCategory }) {
   if (!task.pickerOpen) return null;
@@ -37,7 +37,7 @@ function TaskRow({ task, archiveCrmTask, toggleCategoryPicker, setTaskCategory, 
 
 export default function CrmTab(props) {
   const {
-    decorate, decoratedVisible, activeTasks, archivedTasks,
+    decorate, decoratedVisible, activeTasks, archivedTasks, entityOptions, entityIcons,
     crmView, setCrmView, crmSearch, setCrmSearch,
     crmAddOpen, setCrmAddOpen, crmAddTitle, setCrmAddTitle,
     crmAddTimeframe, setCrmAddTimeframe, crmAddEntity, setCrmAddEntity,
@@ -71,8 +71,8 @@ export default function CrmTab(props) {
       (crmDragOverCol === tf ? 'background:oklch(0.16 0.075 238);' : ''),
   }));
 
-  const categoryGroups = ENTITY_OPTIONS
-    .map((name) => ({ name, icon: ENTITY_META[name], tasks: decoratedVisible.filter((t) => t.entity === name) }))
+  const categoryGroups = entityOptions
+    .map((name) => ({ name, icon: entityIcons[name], tasks: decoratedVisible.filter((t) => t.entity === name) }))
     .filter((g) => g.tasks.length > 0);
 
   const viewButtons = ['PRIORITY', 'KANBAN', 'CATEGORY', 'ARCHIVE'];
@@ -162,7 +162,7 @@ export default function CrmTab(props) {
             onChange={(e) => setCrmAddEntity(e.target.value)}
             style={css('background:oklch(0.12 0.06 240);border:1px solid oklch(0.58 0.18 204);border-radius:6px;padding:8px 10px;color:oklch(0.92 0.015 228);font-size:12px;')}
           >
-            {ENTITY_OPTIONS.map((o) => <option key={o} value={o}>{o}</option>)}
+            {entityOptions.map((o) => <option key={o} value={o}>{o}</option>)}
           </select>
           <div
             className="elo-hover-pop"

@@ -1,9 +1,5 @@
-export const ENTITY_META = {
-  UCLA: '🎓', HEMS: '🚀', WORK: '💼', FINANCE: '💰',
-  HEALTH: '❤️', LEARNING: '📚', PERSONAL: '👤',
-};
-
-export const ENTITY_OPTIONS = Object.keys(ENTITY_META);
+// Entity names/icons are no longer hardcoded here -- life areas are user-managed
+// (BRAIN tab) and live in the database; App.js derives the lists from them.
 
 export const TF_COLOR = {
   'TODAY': 'oklch(0.62 0.2 235)',

@@ -164,6 +164,26 @@ ALTER TABLE finance_networth_log ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Enable all for public" ON finance_networth_log FOR ALL USING (true) WITH CHECK (true);
 ```
 
+## BRAIN entities are now user-managed: create, edit, pause, delete (2026-12-01)
+Elo: "HEMS is paused right now -- I'm trying to get rid of it on my OS dashboard. I want to be able to remove it or put it on pause... edit the names... create new ones, for example Mr. Fado, or other entities in my life." Before this, the 7 life areas (UCLA, HEMS, WORK, FINANCE, HEALTH, LEARNING, PERSONAL) were seeded rows PLUS a hardcoded copy in `client/src/theme.js` (`ENTITY_META`/`ENTITY_OPTIONS`) that every dropdown and CRM group read -- so even a new DB row would never have appeared anywhere.
+
+**Frontend: the hardcoded lists are gone.** `theme.js` no longer exports `ENTITY_META`/`ENTITY_OPTIONS`; `App.js` derives `entityOptions` (every non-paused entity's name) and `entityIcons` from the entities it loads, and passes them to CRM (add-row area dropdown, category picker, CATEGORY view groups) and HOME (habit category dropdown). `reloadEntities`/`reloadTasks` helpers replace the one-shot mount fetch. An effect keeps the add-task/add-habit selections valid if their area gets paused/renamed/deleted; the capture bar falls back to the first active area if PERSONAL is ever removed.
+- **BRAIN tab:** "+ NEW ENTITY" opens an inline form (emoji, name, one-line description -- the description matters, it's what the AI task parser reads to file tasks in the right area, see the 2026-08-23 misclassification fix). Paused entities move to a dimmed "PAUSED" section below the grid with a RESUME button; header reads "7 ENTITIES · 1 PAUSED".
+- **Entity side panel (`EntityPanel.js`) gained a MANAGE section:** edit icon/name/description (SAVE CHANGES, only changed fields are sent), PAUSE/RESUME, and DELETE with an inline "Delete X for good?" confirm. Server refusals are shown inline in plain words.
+
+**Backend (`server.js`):**
+- `POST /api/entities` -- names are stored UPPERCASE (every frontend comparison and the 7 seeded areas use uppercase); duplicate name -> 409 "You already have an area called X."
+- `PUT /api/entities/:id` -- now a partial update (`name`, `icon`, `description`, `notes`, `is_paused`; only sent fields are touched, so the BRAIN notes autosave that only ever sends `{notes}` is unchanged). **A rename also re-labels `habits.category`**, because that column stores the entity NAME as free text (tasks link by `entity_id` and need nothing).
+- `DELETE /api/entities/:id` -- **refused (409) while any task (archived ones too -- they're the completion history analytics read), habit, or goal is attached**, with counts and a "pause it instead" message. Silently re-homing them would quietly re-categorize real history; deletion is for mistakes/empty areas. HEMS (2 open tasks) is correctly refused.
+- **`GET /api/tasks` hides a paused entity's tasks from every consumer** (HOME key tasks, CRM, BRAIN counts, Telegram `get_tasks`, the 9pm evening check-in, the stale-task nudge) unless `?include_paused=true`; they come back on resume. `getEntitiesWithDescriptions()` (AI task parser) and the Telegram `get_entities` tool also skip paused areas, so nothing new gets filed into a paused area. All of it degrades to "nothing is paused" before the migration.
+
+**One migration needed for PAUSE only** (create/edit/delete work without it; until it's run, hitting PAUSE shows "Pausing needs a one-time database setup first"):
+```sql
+ALTER TABLE entities ADD COLUMN is_paused BOOLEAN DEFAULT FALSE;
+```
+
+**Verified against the real backend + real browser, test data cleaned up:** created an area through the real UI ("Mr. Fado" -> saved as `MR. FADO`, default 📁, description kept; it appeared in CRM's add-row dropdown and CATEGORY view); edited icon + name through the panel (persisted to the DB, header updated); API-level: duplicate-name 409, blank-name 400, empty-body 400, rename-to-existing 409, notes-only PUT still 200, pause pre-migration -> clean 404; **rename cascade**: a temp habit with category `MR FADO` followed the rename to `MISTER FADO`, temp habit then deleted; delete refused while that habit was attached and for HEMS (UI shows the refusal text), then the empty test area deleted through the UI confirm (panel closed, DB back to the original 7). The PostgREST filter used to hide paused tasks (`entity_id.is.null,entity_id.not.in.(2,3)`) was checked directly against the real tasks table (28/30 and 22/30 rows, matching expectations). **The PAUSE path itself could not be exercised live because the column doesn't exist yet** -- verified the UI half by simulating the server's `is_paused` response in the browser (HEMS moved to the dimmed PAUSED section, dropped out of CRM's dropdown, RESUME restored it) -- the DB half needs Elo to run the migration, then a real pause-then-resume of HEMS is the confirming test. `CI=true npm run build` clean.
+
 ## Second same-day follow-up: the "search history for any gap" model was itself the wrong design, not just buggy (2026-09-29)
 Right after the fix below shipped, Elo tried logging his most recent night again ("I woke up today from
 1:20 am to 9 am") and got the SAME wrong proposal a third time -- `2026-09-26`, even though that exact

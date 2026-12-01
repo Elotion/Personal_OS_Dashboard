@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { css } from './css';
-import { ENTITY_META, ENTITY_OPTIONS, TF_COLOR, GOLD, GLOW_MED, GLOW_STRONG } from './theme';
+import { TF_COLOR, GOLD, GLOW_MED, GLOW_STRONG } from './theme';
 import HomeTab from './pages/HomeTab';
 import CrmTab from './pages/CrmTab';
 import BrainTab from './pages/BrainTab';
@@ -26,6 +26,28 @@ async function apiSend(path, method, body) {
   if (!res.ok) throw new Error(method + ' ' + path + ' failed');
   return res.json();
 }
+// Like apiSend but hands back the server's own error text (e.g. "You already
+// have an area called UCLA.") instead of a generic failure, since entity
+// create/rename/delete have specific, human-readable refusals worth showing.
+async function entityRequest(method, path, body) {
+  try {
+    const res = await fetch(path, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const raw = (data && data.error) || 'Something went wrong -- try again.';
+      // pre-migration: the is_paused column doesn't exist yet
+      const error = /is_paused/.test(raw) ? 'Pausing needs a one-time database setup first (one line in Supabase).' : raw;
+      return { ok: false, error };
+    }
+    return { ok: true, data };
+  } catch {
+    return { ok: false, error: 'Could not reach your backend -- make sure it is running.' };
+  }
+}
 // backend row -> the shape every existing component already expects
 function transformTask(row, entityNameOverride) {
   return {
@@ -38,7 +60,7 @@ function transformTask(row, entityNameOverride) {
   };
 }
 function transformEntity(row) {
-  return { id: row.id, icon: row.icon, name: row.name, desc: row.description, notes: row.notes || '' };
+  return { id: row.id, icon: row.icon || '📁', name: row.name, desc: row.description, notes: row.notes || '', paused: !!row.is_paused };
 }
 // habit "done today" is derived by comparing a completion date to the local
 // calendar date, rather than trusting a bare completed_today flag with no date
@@ -250,15 +272,37 @@ export default function App() {
   const [tasksError, setTasksError] = useState(null);
   const [pendingDoneIds, setPendingDoneIds] = useState(new Set());
 
+  // The life areas Elo actually works in = every entity that isn't paused
+  // (2026-12-01: entities are user-managed now, not a hardcoded list in
+  // theme.js). Everything that offers an area to pick -- CRM's add row and
+  // category picker/groups, HOME's habit category -- uses these, so a paused
+  // area quietly drops out of every dropdown while staying on BRAIN.
+  // entityIcons covers ALL entities (paused too) so an old task still shows
+  // its icon.
+  const entityOptions = useMemo(() => brainEntities.filter((e) => !e.paused).map((e) => e.name), [brainEntities]);
+  const entityIcons = useMemo(() => {
+    const m = {};
+    brainEntities.forEach((e) => { m[e.name] = e.icon; });
+    return m;
+  }, [brainEntities]);
+
+  const reloadEntities = useCallback(
+    () => apiGet('/api/entities').then((rows) => {
+      setBrainEntities(rows.map(transformEntity));
+      const byName = {};
+      rows.forEach((r) => { byName[r.name] = r.id; });
+      setEntityIdByName(byName);
+    }),
+    []
+  );
+  // the tasks route hides a paused area's tasks, so pausing/resuming needs a re-fetch
+  const reloadTasks = useCallback(
+    () => apiGet('/api/tasks').then((rows) => setCrmTasks(rows.map((r) => transformTask(r)))),
+    []
+  );
+
   useEffect(() => {
-    apiGet('/api/entities')
-      .then((rows) => {
-        setBrainEntities(rows.map(transformEntity));
-        const byName = {};
-        rows.forEach((r) => { byName[r.name] = r.id; });
-        setEntityIdByName(byName);
-      })
-      .catch((e) => console.error('entities load failed', e));
+    reloadEntities().catch((e) => console.error('entities load failed', e));
 
     apiGet('/api/tasks')
       .then((rows) => {
@@ -270,7 +314,7 @@ export default function App() {
         setTasksError('Could not reach your backend — make sure it\u2019s running on port 5050.');
         setTasksLoading(false);
       });
-  }, []);
+  }, [reloadEntities]);
 
   // HOME state -- habits/goals/nutrition, now backed by the real API
   const [financeHidden, setFinanceHidden] = useState(true);
@@ -487,6 +531,14 @@ export default function App() {
   const [crmAddTitle, setCrmAddTitle] = useState(initialUiState.crmAddTitle || '');
   const [crmAddTimeframe, setCrmAddTimeframe] = useState(initialUiState.crmAddTimeframe || 'TODAY');
   const [crmAddEntity, setCrmAddEntity] = useState(initialUiState.crmAddEntity || 'PERSONAL');
+  // If the area picked in an add form was paused/deleted/renamed, fall back to
+  // the first active one instead of leaving a dead selection (a task created
+  // with it would have no real entity_id). Waits for the first entity load.
+  useEffect(() => {
+    if (entityOptions.length === 0) return;
+    if (!entityOptions.includes(crmAddEntity)) setCrmAddEntity(entityOptions[0]);
+    if (!entityOptions.includes(habitAddCategory)) setHabitAddCategory(entityOptions[0]);
+  }, [entityOptions, crmAddEntity, habitAddCategory]);
   const [crmAddIsKey, setCrmAddIsKey] = useState(!!initialUiState.crmAddIsKey);
   const [crmSmartText, setCrmSmartText] = useState(initialUiState.crmSmartText || '');
   const [crmSmartParsing, setCrmSmartParsing] = useState(false);
@@ -698,9 +750,11 @@ export default function App() {
   const submitCapture = () => {
     const text = captureText.trim();
     if (!text) return;
-    const entity_id = entityIdByName.PERSONAL;
+    // PERSONAL if it still exists, otherwise the first active area (entities are user-managed now)
+    const captureEntity = entityIdByName.PERSONAL ? 'PERSONAL' : entityOptions[0];
+    const entity_id = entityIdByName[captureEntity];
     apiSend('/api/tasks', 'POST', { title: text, entity_id, timeframe: 'TODAY', is_key: true })
-      .then((rows) => setCrmTasks((ts) => [transformTask(rows[0], 'PERSONAL'), ...ts]))
+      .then((rows) => setCrmTasks((ts) => [transformTask(rows[0], captureEntity), ...ts]))
       .catch((e) => console.error(e));
     setCaptureText('');
   };
@@ -778,7 +832,7 @@ export default function App() {
     const h = habits.find((x) => x.id === id);
     setEditingHabitId(id);
     setEditingHabitLabel(h ? h.label : '');
-    setEditingHabitCategory(h && ENTITY_OPTIONS.includes(h.category) ? h.category : 'PERSONAL');
+    setEditingHabitCategory(h && entityOptions.includes(h.category) ? h.category : (entityOptions[0] || 'PERSONAL'));
   };
   const cancelEditHabit = () => {
     setEditingHabitId(null);
@@ -1204,6 +1258,43 @@ export default function App() {
     }, 800);
   };
 
+  // ---- ENTITY management (create / edit / pause / delete), 2026-12-01 ----
+  // Not optimistic like most of this file: these are rare, deliberate actions
+  // and several have real server-side refusals (duplicate name, delete while
+  // tasks are attached), so each waits for the server and returns
+  // { ok, error } for the caller to show inline.
+  const createEntity = async ({ name, icon, description }) => {
+    const r = await entityRequest('POST', '/api/entities', { name, icon, description });
+    if (r.ok) await reloadEntities().catch((e) => console.error(e));
+    return r;
+  };
+  const saveEntity = async (id, fields) => {
+    const r = await entityRequest('PUT', '/api/entities/' + id, fields);
+    if (!r.ok) return r;
+    await reloadEntities().catch((e) => console.error(e));
+    // a rename changes the name every task/habit displays under
+    if (fields.name !== undefined) {
+      reloadTasks().catch((e) => console.error(e));
+      apiGet('/api/habits')
+        .then((rows) => { const lc = loadHabitCompletions(); setHabits(rows.map((x) => transformHabit(x, lc))); })
+        .catch((e) => console.error(e));
+    }
+    return r;
+  };
+  const setEntityPaused = async (id, paused) => {
+    const r = await entityRequest('PUT', '/api/entities/' + id, { is_paused: paused });
+    if (!r.ok) return r;
+    await Promise.all([reloadEntities(), reloadTasks()]).catch((e) => console.error(e));
+    return r;
+  };
+  const deleteEntity = async (id) => {
+    const r = await entityRequest('DELETE', '/api/entities/' + id);
+    if (!r.ok) return r;
+    await reloadEntities().catch((e) => console.error(e));
+    closeEntityDetail();
+    return r;
+  };
+
   // ---- JOURNAL handlers ----
   const toggleJournalRaw = (id) =>
     setJournalEntries((js) => js.map((j) => (j.id === id ? { ...j, expanded: !j.expanded } : j)));
@@ -1434,11 +1525,11 @@ export default function App() {
         ...t,
         color: tfc,
         starChar: t.key ? '★' : '☆',
-        categoryIcon: ENTITY_META[t.entity] || '📁',
+        categoryIcon: entityIcons[t.entity] || '📁',
         pickerOpen,
-        categoryOptions: ENTITY_OPTIONS.map((name) => ({
+        categoryOptions: entityOptions.map((name) => ({
           name,
-          icon: ENTITY_META[name],
+          icon: entityIcons[name],
           isCurrent: name === t.entity,
           style:
             'display:flex;align-items:center;gap:8px;padding:8px 12px;font-size:12px;font-weight:600;cursor:pointer;border-radius:6px;white-space:nowrap;' +
@@ -1471,7 +1562,7 @@ export default function App() {
           (dragging ? 'opacity:0.35;cursor:grabbing;' : 'opacity:1;'),
       };
     },
-    [crmFadingIds, crmDraggingId, categoryPickerId]
+    [crmFadingIds, crmDraggingId, categoryPickerId, entityOptions, entityIcons]
   );
 
   const q = crmSearch.trim().toLowerCase();
@@ -1496,6 +1587,7 @@ export default function App() {
     crmDraggingId, setCrmDraggingId, crmDragOverCol, setCrmDragOverCol,
     submitCrmAdd, toggleCrmKey, archiveCrmTask, restoreCrmTask, deleteCrmTask,
     toggleCategoryPicker, setTaskCategory, dropOnCol,
+    entityOptions, entityIcons,
   };
 
   return (
@@ -1555,6 +1647,7 @@ export default function App() {
           habitsManageOpen={habitsManageOpen} toggleHabitsManage={toggleHabitsManage}
           habitAddLabel={habitAddLabel} setHabitAddLabel={setHabitAddLabel}
           habitAddCategory={habitAddCategory} setHabitAddCategory={setHabitAddCategory}
+          entityOptions={entityOptions}
           addHabit={addHabit} deleteHabit={deleteHabit}
           expandedHabitId={expandedHabitId} toggleHabitExpand={toggleHabitExpand}
           toggleSubtask={toggleSubtask} addSubtask={addSubtask} deleteSubtask={deleteSubtask}
@@ -1596,6 +1689,7 @@ export default function App() {
         <BrainTab
           brainEntities={brainEntities} activeTasks={activeTasks}
           openEntityDetail={openEntityDetail}
+          createEntity={createEntity} setEntityPaused={setEntityPaused}
         />
       )}
 
@@ -1669,6 +1763,7 @@ export default function App() {
           briefing={entityBriefing[selectedEntityRaw.id] || 'No briefing yet. Hit GENERATE to have AI write a status snapshot from your tasks + captures.'}
           briefingLabel={briefingGenerating ? 'GENERATING…' : 'GENERATE'}
           generateBriefing={generateBriefing}
+          saveEntity={saveEntity} setEntityPaused={setEntityPaused} deleteEntity={deleteEntity}
           toggleCrmKey={toggleCrmKey}
           archiveCrmTask={archiveCrmTask}
           toggleCategoryPicker={toggleCategoryPicker}

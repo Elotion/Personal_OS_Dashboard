@@ -171,17 +171,111 @@ app.get('/api/entities', (req, res) => {
   handle(res, supabase.from('entities').select('*').order('id'));
 });
 
-// BRAIN's per-entity NOTES textarea -- previously pure client-side state
-// (App.js's entityNotes) with no schema column at all, so anything typed
-// was silently lost on reload. `notes` is a new column (see CLAUDE.md for
-// the migration) -- 404s cleanly pre-migration, same tolerance pattern as
-// every other not-yet-migrated table/column in this app.
-const missingEntityNotesColumn = (error) => error && /notes/i.test(error.message || '');
+// Entity management (2026-12-01, Elo: "HEMS is paused right now... I want to
+// be able to remove it or put it on pause, edit the names and different
+// stuff, and create new ones" -- a new life area like a startup, a class, a
+// side project). Everything below degrades gracefully, same tolerance
+// pattern as every other not-yet-migrated column in this app: create / edit
+// name+icon+description / notes / delete all work with the original table;
+// only PAUSE needs the one-column migration `entities.is_paused` (CLAUDE.md).
+//
+// Names are always stored UPPERCASE -- every comparison in the frontend
+// (BrainTab/App.js task counts, CRM category groups) matches on the
+// uppercase name, and the 7 seeded areas already follow that convention.
+const missingEntityColumn = (error, col) => error && new RegExp(col, 'i').test(error.message || '');
+const isDuplicateEntityName = (error) => error && /duplicate key|unique constraint/i.test(error.message || '') && /name/i.test(error.message || '');
 
-app.put('/api/entities/:id', async (req, res) => {
-  const result = await supabase.from('entities').update({ notes: req.body.notes }).eq('id', req.params.id).select();
+app.post('/api/entities', async (req, res) => {
+  const name = String((req.body && req.body.name) || '').trim().toUpperCase();
+  if (!name) return res.status(400).json({ error: 'Give it a name first.' });
+  const row = {
+    name,
+    icon: String((req.body && req.body.icon) || '').trim() || '📁',
+    description: String((req.body && req.body.description) || '').trim() || null,
+  };
+  const result = await supabase.from('entities').insert([row]).select();
   if (result.error) {
-    if (missingEntityNotesColumn(result.error)) return res.status(404).json({ error: 'entities.notes column does not exist yet' });
+    if (isDuplicateEntityName(result.error)) return res.status(409).json({ error: 'You already have an area called ' + name + '.' });
+    console.error(result.error);
+    return res.status(400).json({ error: result.error.message });
+  }
+  res.json(result.data);
+});
+
+// Partial update -- only the fields actually sent are touched, so BRAIN's
+// notes autosave (which only ever sends { notes }) keeps working unchanged.
+// Renaming also re-labels any habit whose free-text `category` was the old
+// name (habits.category stores the entity NAME as text, not an id -- tasks
+// are linked by entity_id and need nothing).
+app.put('/api/entities/:id', async (req, res) => {
+  const body = req.body || {};
+  const update = {};
+  if (body.notes !== undefined) update.notes = body.notes;
+  if (body.name !== undefined) {
+    const name = String(body.name).trim().toUpperCase();
+    if (!name) return res.status(400).json({ error: 'The name can\'t be empty.' });
+    update.name = name;
+  }
+  if (body.icon !== undefined) update.icon = String(body.icon).trim() || '📁';
+  if (body.description !== undefined) update.description = String(body.description).trim() || null;
+  if (body.is_paused !== undefined) update.is_paused = !!body.is_paused;
+  if (Object.keys(update).length === 0) return res.status(400).json({ error: 'Nothing to update.' });
+
+  let oldName = null;
+  if (update.name) {
+    const cur = await supabase.from('entities').select('name').eq('id', req.params.id).maybeSingle();
+    oldName = cur.data ? cur.data.name : null;
+  }
+
+  const result = await supabase.from('entities').update(update).eq('id', req.params.id).select();
+  if (result.error) {
+    if (missingEntityColumn(result.error, 'is_paused')) return res.status(404).json({ error: 'entities.is_paused column does not exist yet' });
+    if (missingEntityColumn(result.error, 'notes')) return res.status(404).json({ error: 'entities.notes column does not exist yet' });
+    if (isDuplicateEntityName(result.error)) return res.status(409).json({ error: 'You already have an area called ' + update.name + '.' });
+    console.error(result.error);
+    return res.status(400).json({ error: result.error.message });
+  }
+
+  if (update.name && oldName && oldName !== update.name) {
+    const relabel = await supabase.from('habits').update({ category: update.name }).eq('category', oldName);
+    if (relabel.error) console.error('habit category relabel failed after entity rename', relabel.error);
+  }
+  res.json(result.data);
+});
+
+// Delete is deliberately refused while anything is still attached -- tasks
+// (even archived ones: they're the completion history the analytics read),
+// habits, or goals point at an entity by id, and silently re-homing them
+// would quietly re-categorize real history. PAUSE is the right tool for "I'm
+// not working on this right now"; DELETE is for a mistake / empty area.
+app.delete('/api/entities/:id', async (req, res) => {
+  const id = req.params.id;
+  const count = (table, extra) => {
+    let q = supabase.from(table).select('id', { count: 'exact', head: true }).eq('entity_id', id);
+    if (extra) q = extra(q);
+    return q;
+  };
+  const [tasks, openTasks, habits, goals] = await Promise.all([
+    count('tasks'), count('tasks', (q) => q.eq('is_archived', false)), count('habits'), count('goals'),
+  ]);
+  const failed = [tasks, openTasks, habits, goals].find((r) => r.error);
+  if (failed) {
+    console.error(failed.error);
+    return res.status(400).json({ error: failed.error.message });
+  }
+  const counts = { tasks: tasks.count || 0, open_tasks: openTasks.count || 0, habits: habits.count || 0, goals: goals.count || 0 };
+  if (counts.tasks + counts.habits + counts.goals > 0) {
+    const parts = [];
+    if (counts.tasks) parts.push(counts.tasks + ' task' + (counts.tasks === 1 ? '' : 's') + (counts.open_tasks ? ' (' + counts.open_tasks + ' still open)' : ' (all finished)'));
+    if (counts.habits) parts.push(counts.habits + ' habit' + (counts.habits === 1 ? '' : 's'));
+    if (counts.goals) parts.push(counts.goals + ' goal' + (counts.goals === 1 ? '' : 's'));
+    return res.status(409).json({
+      error: 'It still has ' + parts.join(', ') + ' attached, so deleting it would orphan them. Pause it instead -- that hides it everywhere without losing anything.',
+      ...counts,
+    });
+  }
+  const result = await supabase.from('entities').delete().eq('id', id).select();
+  if (result.error) {
     console.error(result.error);
     return res.status(400).json({ error: result.error.message });
   }
@@ -210,10 +304,25 @@ app.post('/api/entities/:id/briefing', async (req, res) => {
 });
 
 // ---------------- TASKS ----------------
-app.get('/api/tasks', (req, res) => {
+// A PAUSED entity's tasks are hidden from every consumer of this route --
+// HOME's key tasks, CRM, BRAIN counts, the Telegram agent, the evening
+// check-in and the stale-task nudge all read it -- so "paused" really means
+// "out of my way" everywhere at once, without deleting anything (they all
+// reappear on resume). Pre-migration (no is_paused column) the lookup just
+// errors and nothing is treated as paused.
+async function pausedEntityIds() {
+  const r = await supabase.from('entities').select('id').eq('is_paused', true);
+  return r.error ? [] : r.data.map((e) => e.id);
+}
+
+app.get('/api/tasks', async (req, res) => {
   let q = supabase.from('tasks').select('*, entities(name, icon)').order('created_at', { ascending: false });
   if (req.query.archived !== undefined) {
     q = q.eq('is_archived', req.query.archived === 'true');
+  }
+  if (req.query.include_paused !== 'true') {
+    const paused = await pausedEntityIds();
+    if (paused.length) q = q.or('entity_id.is.null,entity_id.not.in.(' + paused.join(',') + ')');
   }
   handle(res, q);
 });

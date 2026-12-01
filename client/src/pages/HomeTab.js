@@ -1,6 +1,6 @@
 import React, { useRef } from 'react';
 import { css } from '../css';
-import { CARD, CARD_CLASS, GLOW_MED, GLOW_STRONG, GOLD, ENTITY_OPTIONS } from '../theme';
+import { CARD, CARD_CLASS, GLOW_MED, GLOW_STRONG, GOLD } from '../theme';
 
 // resizes/compresses a picked image client-side before it goes anywhere, so the
 // stored data URL stays reasonably small
@@ -211,7 +211,7 @@ export default function HomeTab(props) {
     draggingSubtaskId, setDraggingSubtaskId, reorderSubtasks,
     subtaskAddLabel, setSubtaskAddLabel,
     habitsManageOpen, toggleHabitsManage,
-    habitAddLabel, setHabitAddLabel, habitAddCategory, setHabitAddCategory, addHabit, deleteHabit,
+    entityOptions, habitAddLabel, setHabitAddLabel, habitAddCategory, setHabitAddCategory, addHabit, deleteHabit,
     editingHabitId, editingHabitLabel, setEditingHabitLabel, startEditHabit, saveEditHabit, cancelEditHabit,
     editingHabitCategory, setEditingHabitCategory,
     draggingHabitId, setDraggingHabitId, reorderHabits,
@@ -690,7 +690,7 @@ export default function HomeTab(props) {
                   onKeyDown={(e) => { if (e.key === 'Enter') addHabit(); }}
                   style={css('width:100px;flex-shrink:0;background:oklch(0.12 0.06 240);border:1px solid oklch(0.58 0.18 204);border-radius:7px;padding:8px 10px;color:oklch(0.92 0.015 228);font-size:12px;')}
                 >
-                  {ENTITY_OPTIONS.map((o) => <option key={o} value={o}>{o}</option>)}
+                  {entityOptions.map((o) => <option key={o} value={o}>{o}</option>)}
                 </select>
                 <div
                   className="elo-btn-hover"
@@ -755,7 +755,7 @@ export default function HomeTab(props) {
                           onKeyDown={(e) => { if (e.key === 'Enter') saveEditHabit(); if (e.key === 'Escape') cancelEditHabit(); }}
                           style={css('flex-shrink:0;background:oklch(0.12 0.06 240);border:1px solid oklch(0.86 0.17 195);border-radius:6px;padding:6px 8px;color:oklch(0.92 0.015 228);font-size:11px;')}
                         >
-                          {ENTITY_OPTIONS.map((o) => <option key={o} value={o}>{o}</option>)}
+                          {entityOptions.map((o) => <option key={o} value={o}>{o}</option>)}
                         </select>
                       ) : (
                         <div style={css('font-size:9px;font-weight:600;letter-spacing:0.05em;color:oklch(0.5 0.025 228);flex-shrink:0;')}>{h.category}</div>
